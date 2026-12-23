@@ -343,9 +343,42 @@ String8 ProcessState::makeBinderThreadName() {
     return name;
 }
 
+void ProcessState::disableExtraThreads() {
+    AutoMutex _l(mLock);
+    mDisableExtraThreads = true;
+    // lte26007: kmsg 诊断（logcat 在早期启动不可靠）
+    {
+        static const char kMsg[] = "LTE26007: disableExtraThreads SET\n";
+        int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            write(fd, kMsg, sizeof(kMsg) - 1);
+            close(fd);
+        }
+    }
+}
+
 void ProcessState::spawnPooledThread(bool isMain)
 {
     if (mThreadPoolStarted) {
+        // lte26007: hwservicemanager 单线程模式兜底——老内核的
+        // BINDER_SET_MAX_THREADS 可能不可靠，用户态无条件拦截所有
+        // 线程池线程（含 startThreadPool 的 isMain 路径）：PoolThread
+        // 没有 context object，收到 context manager 事务会 SIGSEGV。
+        if (mDisableExtraThreads) {
+            ALOGW("lte26007: pooled thread blocked for pid %d (isMain=%d)", getpid(), isMain);
+            {
+                static const char kMsgMain[] = "LTE26007: pooled thread BLOCKED isMain=1\n";
+                static const char kMsgOther[] = "LTE26007: pooled thread BLOCKED isMain=0\n";
+                const char* msg = isMain ? kMsgMain : kMsgOther;
+                size_t len = isMain ? sizeof(kMsgMain) - 1 : sizeof(kMsgOther) - 1;
+                int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    write(fd, msg, len);
+                    close(fd);
+                }
+            }
+            return;
+        }
         String8 name = makeBinderThreadName();
         ALOGV("Spawning new pooled thread, name=%s\n", name.string());
         sp<Thread> t = new PoolThread(isMain);
@@ -435,6 +468,7 @@ ProcessState::ProcessState(size_t mmap_size)
     , mBinderContextUserData(nullptr)
     , mThreadPoolStarted(false)
     , mSpawnThreadOnStart(true)
+    , mDisableExtraThreads(false)   // lte26007
     , mThreadPoolSeq(1)
     , mMmapSize(mmap_size)
     , mCallRestriction(CallRestriction::NONE)

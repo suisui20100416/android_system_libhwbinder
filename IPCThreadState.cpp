@@ -277,6 +277,11 @@ static const void* printCommand(TextOutput& out, const void* _cmd)
 static pthread_mutex_t gTLSMutex = PTHREAD_MUTEX_INITIALIZER;
 static bool gHaveTLS = false;
 static pthread_key_t gTLS = 0;
+
+// lte26007: 全局 context object 兜底。PoolThread（非主线程）的
+// IPCThreadState::mContextObject 为空，收到发往 context manager（handle 0）
+// 的事务时无法处理；setTheContextObject 时同步保存到这里，供其回退使用。
+static sp<BHwBinder> gLte26007ContextObject;
 static bool gShutdown = false;
 
 IPCThreadState* IPCThreadState::self()
@@ -1033,6 +1038,7 @@ status_t IPCThreadState::writeTransactionData(int32_t cmd, uint32_t binderFlags,
 void IPCThreadState::setTheContextObject(sp<BHwBinder> obj)
 {
     mContextObject = obj;
+    gLte26007ContextObject = obj;   // lte26007: 兜底给非主线程
 }
 
 bool IPCThreadState::isLooperThread()
@@ -1209,7 +1215,20 @@ status_t IPCThreadState::executeCommand(int32_t cmd)
                 }
 
             } else {
-                error = mContextObject->transact(tr.code, buffer, &reply, tr.flags, reply_callback);
+                // lte26007: 非主线程（PoolThread）的 IPCThreadState 没有
+                // context object；发往 context manager 的事务若被它捡到，
+                // 直接解引用会空指针崩溃（实测 tombstone: fault addr 0x0，
+                // getAndExecuteCommand+2090）。回退到全局 context object。
+                if (mContextObject != nullptr) {
+                    error = mContextObject->transact(tr.code, buffer, &reply, tr.flags,
+                                                     reply_callback);
+                } else if (gLte26007ContextObject != nullptr) {
+                    error = gLte26007ContextObject->transact(tr.code, buffer, &reply,
+                                                             tr.flags, reply_callback);
+                } else {
+                    ALOGE("lte26007: context manager transaction without context object");
+                    error = UNKNOWN_TRANSACTION;
+                }
             }
 
             mIPCThreadStateBase->popCurrentState();

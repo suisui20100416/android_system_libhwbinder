@@ -65,6 +65,12 @@ public:
 
             void                spawnPooledThread(bool isMain);
 
+            // lte26007: 禁用线程池的额外线程（hwservicemanager 必须单线程：
+            // ServiceManager/Vintf 非线程安全，且 PoolThread 没有 context object
+            // 处理不了发往 context manager 的事务）。老内核对
+            // BINDER_SET_MAX_THREADS 的依赖不可靠，用用户态开关兜底。
+            void                disableExtraThreads();
+
             status_t            setThreadPoolConfiguration(size_t maxThreads, bool callerJoinsPool);
             size_t              getMaxThreads();
             void                giveThreadPoolName();
@@ -134,6 +140,7 @@ private:
             String8             mRootDir;
             bool                mThreadPoolStarted;
             bool                mSpawnThreadOnStart;
+            bool                mDisableExtraThreads;   // lte26007
     volatile int32_t            mThreadPoolSeq;
             const size_t        mMmapSize;
 
